@@ -35,10 +35,14 @@ DOCS_DIR = PROJECT_ROOT / "docs"
 
 app = FastAPI(title="GraphRAG API")
 
-# Allow the Vite dev server to call this API from the browser.
+# Allow the Vite dev server, plus any deployed frontend origin(s) set via
+# ALLOWED_ORIGINS (comma-separated, e.g. "https://your-app.vercel.app") —
+# set this on Render once you know your Vercel URL, or the browser will
+# block every request with a CORS error even though VITE_API_URL is correct.
+_extra_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", *_extra_origins],
     allow_methods=["*"],
     allow_headers=["*"],
 )
