@@ -6,8 +6,8 @@ Run this ONCE (or whenever you add new PDFs) to:
   2. Split each PDF into overlapping text chunks
   3. Use Claude (via LLMGraphTransformer) to extract entities + relationships
      from each chunk and write them into Neo4j as a knowledge graph
-  4. Build a vector index over the chunks (local HuggingFace embeddings) so
-     ask.py can do similarity search
+  4. Build a vector index over the chunks (Gemini API embeddings) so ask.py
+     can do similarity search
 
 Usage:
     python build_graph.py                # full run: extraction + vector index
@@ -15,6 +15,23 @@ Usage:
                                            # vector index over chunks already in
                                            # Neo4j — use this if extraction already
                                            # succeeded but the index step failed
+    python build_graph.py --reembed       # re-embed every existing :Document
+                                           # node's text with the CURRENT
+                                           # EMBED_MODEL, overwriting whatever
+                                           # (possibly different-dimension)
+                                           # vector is already stored, then
+                                           # drop + recreate the vector index
+                                           # at the new dimension. Use this
+                                           # when you change EMBED_MODEL to a
+                                           # model with different output
+                                           # dimensions — --index-only alone
+                                           # does NOT re-embed existing nodes,
+                                           # it only (re)builds the index, so
+                                           # stale-dimension vectors would
+                                           # silently make retrieval return
+                                           # nothing. Does NOT touch entities/
+                                           # relationships or re-run LLM
+                                           # extraction — Claude is not called.
 """
 
 import os
@@ -28,7 +45,7 @@ from dotenv import load_dotenv
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_anthropic import ChatAnthropic
-from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_experimental.graph_transformers import LLMGraphTransformer
 from langchain_neo4j import Neo4jGraph, Neo4jVector
 
@@ -41,11 +58,25 @@ from langchain_neo4j import Neo4jGraph, Neo4jVector
 # "claude-sonnet-4-5-20250929".
 LLM_MODEL = "claude-haiku-4-5-20251001"
 
-# Embeddings: a local HuggingFace sentence-transformers model — runs on your
-# machine, no API key, no quota/rate limits. Downloads (~80MB) once on first
-# use and is cached locally after that. Swap for another sentence-transformers
-# model name if you want higher quality embeddings (e.g. "sentence-transformers/all-mpnet-base-v2").
-EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+# Embeddings: Gemini API (NOT a local model) — no torch/sentence-transformers
+# in memory, which matters for small deploy targets (e.g. Render's free
+# 512MB tier, where the old local HuggingFace model OOM'd on startup).
+# MUST match ask.py's EMBED_MODEL exactly — they read/write the same vector
+# index, and embeddings from different models are NOT interchangeable
+# (different dimensions). If you change this, you MUST drop and rebuild the
+# index (see the --index-only usage note above).
+# Fallbacks if this 404s: "models/embedding-001" (older), or
+# "models/gemini-embedding-001" (newer, higher-dimensional).
+EMBED_MODEL = "models/gemini-embedding-001"
+
+# gemini-embedding-001 outputs 3072 dimensions by default, but supports
+# truncating via output_dimensionality (Matryoshka representation learning —
+# the truncated vector is still meaningful, not just chopped-off noise).
+# 768 keeps the index compact. THIS MUST MATCH ask.py's EMBED_DIMENSIONS
+# EXACTLY — stored vectors and query vectors have to be the same length, or
+# retrieval silently returns nothing (this is exactly the bug --reembed
+# fixes, so don't reintroduce it by editing one file and not the other).
+EMBED_DIMENSIONS = 768
 
 # ---------------------------------------------------------------------------
 # OTHER CONSTANTS
@@ -60,11 +91,13 @@ TEXT_PROPERTY = "text"           # property on those nodes holding chunk text
 SLEEP_BETWEEN_CHUNKS = 1.0       # seconds; Claude has no restrictive free-tier cap,
                                   # this is just a courtesy pause between calls
 MAX_RETRIES = 5                  # exponential backoff attempts on 429s / transient errors
+REEMBED_BATCH_SIZE = 10          # nodes embedded per Gemini call during --reembed;
+                                  # keeps each request small and failures contained
 
 
 def load_env():
     load_dotenv()
-    required = ["NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD", "ANTHROPIC_API_KEY"]
+    required = ["NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"]
     missing = [v for v in required if not os.getenv(v)]
     if missing:
         print(f"Missing required .env variables: {', '.join(missing)}")
@@ -214,21 +247,126 @@ def build_vector_index(env, embeddings):
     print("     MATCH ()-[r]->() RETURN DISTINCT type(r)")
 
 
+def reembed_existing_documents(env, embeddings):
+    """Re-embed every :Document node's `text` property with the CURRENT
+    embeddings model, overwriting whatever vector (possibly a different
+    dimension, from a previous embedding model) is already stored under the
+    `embedding` property. Does NOT touch entities/relationships and does NOT
+    call Claude — only the embeddings API.
+    """
+    graph = Neo4jGraph(
+        url=env["NEO4J_URI"],
+        username=env["NEO4J_USERNAME"],
+        password=env["NEO4J_PASSWORD"],
+    )
+
+    rows = graph.query(
+        f"MATCH (d:{NODE_LABEL}) WHERE d.{TEXT_PROPERTY} IS NOT NULL "
+        f"RETURN elementId(d) AS id, d.{TEXT_PROPERTY} AS text"
+    )
+    total = len(rows)
+    if total == 0:
+        print(f"No :{NODE_LABEL} nodes with a `{TEXT_PROPERTY}` property found — nothing to re-embed.")
+        sys.exit(1)
+
+    print(f"\nRe-embedding {total} :{NODE_LABEL} node(s) with {EMBED_MODEL} "
+          f"({EMBED_DIMENSIONS} dimensions)...")
+    print(f"(processing in batches of {REEMBED_BATCH_SIZE}, short pause between batches)\n")
+
+    done, failed = 0, 0
+    for start in range(0, total, REEMBED_BATCH_SIZE):
+        batch = rows[start : start + REEMBED_BATCH_SIZE]
+        texts = [row["text"] for row in batch]
+        try:
+            vectors = call_with_backoff(embeddings.embed_documents, texts)
+            update_rows = [{"id": row["id"], "embedding": vec} for row, vec in zip(batch, vectors)]
+            graph.query(
+                "UNWIND $rows AS row "
+                f"MATCH (d:{NODE_LABEL}) WHERE elementId(d) = row.id "
+                "SET d.embedding = row.embedding",
+                params={"rows": update_rows},
+            )
+            done += len(batch)
+            print(f"  [{done}/{total}] OK")
+        except Exception as e:
+            # One bad batch (rate limit that exhausts retries, malformed
+            # text, etc.) shouldn't kill the whole re-embed run.
+            failed += len(batch)
+            print(f"  [{done + failed}/{total}] FAILED batch, skipping: {e}")
+
+        time.sleep(SLEEP_BETWEEN_CHUNKS)
+
+    print(f"\nRe-embedding done: {done} node(s) updated, {failed} failed.")
+
+    if done == 0:
+        print("No nodes were successfully re-embedded — leaving the old index in place.")
+        sys.exit(1)
+
+
+def rebuild_vector_index_schema(env):
+    """Drop the vector index and recreate it at EMBED_DIMENSIONS, over
+    whatever reembed_existing_documents() just wrote to the `embedding`
+    property. Unlike build_vector_index(), this does NOT compute any
+    embeddings itself — it only (re)declares the index schema, so it's
+    cheap and makes no API calls.
+    """
+    graph = Neo4jGraph(
+        url=env["NEO4J_URI"],
+        username=env["NEO4J_USERNAME"],
+        password=env["NEO4J_PASSWORD"],
+    )
+
+    print(f"\nDropping old '{VECTOR_INDEX_NAME}' index (if it exists)...")
+    graph.query(f"DROP INDEX {VECTOR_INDEX_NAME} IF EXISTS")
+
+    print(f"Creating '{VECTOR_INDEX_NAME}' at {EMBED_DIMENSIONS} dimensions...")
+    graph.query(f"""
+        CREATE VECTOR INDEX {VECTOR_INDEX_NAME} IF NOT EXISTS
+        FOR (d:{NODE_LABEL}) ON (d.embedding)
+        OPTIONS {{indexConfig: {{
+          `vector.dimensions`: {EMBED_DIMENSIONS},
+          `vector.similarity_function`: 'cosine'
+        }}}}
+    """)
+    print("Index recreated.")
+
+    print("\nDone! You can now run: python ask.py \"your question here\"")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build a GraphRAG knowledge graph in Neo4j from PDFs.")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--index-only",
         action="store_true",
         help="Skip LLM extraction and only (re)build the vector index over chunks "
              "already in Neo4j. Use this if extraction already succeeded but the "
              "vector index step failed (e.g. hit an embeddings quota/rate limit).",
     )
+    mode.add_argument(
+        "--reembed",
+        action="store_true",
+        help="Re-embed every existing :Document node's text with the current "
+             "EMBED_MODEL (overwriting old, possibly different-dimension vectors), "
+             "then drop + recreate the vector index at EMBED_DIMENSIONS. Use this "
+             "after changing EMBED_MODEL to a model with different output "
+             "dimensions — does not re-run LLM extraction.",
+    )
     args = parser.parse_args()
 
     env = load_env()
 
-    # Local embeddings: no API key, no quota — runs entirely on your machine.
-    embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
+    # Gemini API embeddings — see the EMBED_MODEL/EMBED_DIMENSIONS comments above.
+    embeddings = GoogleGenerativeAIEmbeddings(
+        model=EMBED_MODEL,
+        google_api_key=env["GOOGLE_API_KEY"],
+        output_dimensionality=EMBED_DIMENSIONS,
+    )
+
+    if args.reembed:
+        reembed_existing_documents(env, embeddings)
+        rebuild_vector_index_schema(env)
+        return
 
     if not args.index_only:
         run_extraction(env)

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from dotenv import load_dotenv
 from langchain_anthropic import ChatAnthropic
-from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_neo4j import Neo4jGraph, Neo4jVector
 
 # ---------------------------------------------------------------------------
@@ -31,11 +31,23 @@ from langchain_neo4j import Neo4jGraph, Neo4jVector
 # "claude-sonnet-4-5-20250929".
 LLM_MODEL = "claude-haiku-4-5-20251001"
 
-# Embeddings: MUST match build_graph.py's EMBED_MODEL exactly, since the
-# vector index was built with these embeddings. Local HuggingFace model — no
-# API key, no quota. Swap for another sentence-transformers model name if you
-# change it in build_graph.py too.
-EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+# Embeddings: Gemini API (NOT a local model) — this only embeds one short
+# question per request, so it stays well within the free tier, and it uses
+# almost no RAM, which matters on small deploy targets (e.g. Render's free
+# 512MB tier, where the old local HuggingFace/torch model OOM'd on startup).
+# MUST match build_graph.py's EMBED_MODEL exactly, since the vector index
+# was built with these embeddings — the two are NOT interchangeable
+# (different dimensions), see build_graph.py for the rebuild procedure.
+# Fallbacks if this 404s: "models/embedding-001" (older), or
+# "models/gemini-embedding-001" (newer, higher-dimensional).
+EMBED_MODEL = "models/gemini-embedding-001"
+
+# gemini-embedding-001 supports truncating its output via
+# output_dimensionality (Matryoshka representation learning). MUST match
+# build_graph.py's EMBED_DIMENSIONS EXACTLY — stored vectors (written by
+# build_graph.py) and query vectors (computed here) have to be the same
+# length, or retrieval silently returns nothing.
+EMBED_DIMENSIONS = 768
 
 # ---------------------------------------------------------------------------
 VECTOR_INDEX_NAME = "chunk_vector_index"
@@ -45,7 +57,7 @@ GRAPH_HOPS_LABEL_FILTER = None  # set to a label string to restrict traversal, e
 
 def load_env():
     load_dotenv()
-    required = ["NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD", "ANTHROPIC_API_KEY"]
+    required = ["NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"]
     missing = [v for v in required if not os.getenv(v)]
     if missing:
         print(f"Missing required .env variables: {', '.join(missing)}")
@@ -180,8 +192,12 @@ def build_resources(env=None) -> GraphRAGResources:
     if env is None:
         env = load_env()
 
-    # Local embeddings: no API key, no quota — must match build_graph.py's model.
-    embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
+    # Gemini API embeddings — must match build_graph.py's model + dimensions exactly.
+    embeddings = GoogleGenerativeAIEmbeddings(
+        model=EMBED_MODEL,
+        google_api_key=env["GOOGLE_API_KEY"],
+        output_dimensionality=EMBED_DIMENSIONS,
+    )
     llm = ChatAnthropic(model=LLM_MODEL, temperature=0, anthropic_api_key=env["ANTHROPIC_API_KEY"])
 
     graph = Neo4jGraph(

@@ -10,9 +10,9 @@ neo4j
 # --- Anthropic Claude (paid API key) — LLM ---
 langchain-anthropic
 
-# --- Local embeddings (free, no API key/quota) ---
-langchain-huggingface
-sentence-transformers
+# --- Google Gemini API embeddings (lightweight — no torch/local model,
+#     fits comfortably in small deploy targets like Render's free 512MB tier) ---
+langchain-google-genai
 
 # --- PDF loading ---
 pypdf
