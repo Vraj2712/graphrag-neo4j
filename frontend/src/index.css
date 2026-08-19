@@ -1,0 +1,149 @@
+@import "tailwindcss";
+
+/* Class-based dark mode: toggled via .dark on <html> (see src/lib/theme.ts),
+   not just prefers-color-scheme, so the user's explicit choice can override
+   system preference and persist. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ---------------------------------------------------------------------
+   Serif editorial design tokens, light + dark.
+   Playfair Display headlines, Source Serif 4 body, small-caps labels,
+   thin rule lines. Accent is a deep teal in light mode (sophisticated
+   against warm ivory, and thematically apt for cancer research) and a
+   brighter teal glow in dark mode.
+--------------------------------------------------------------------- */
+:root {
+  --color-paper: #fafaf8;
+  --color-paper-raised: #fffefb;
+  --color-ink: #201e1b;
+  --color-ink-muted: #625f58;
+  --color-ink-faint: #8c877e;
+  --color-accent: #0f766e;
+  --color-accent-soft: #14b8a6;
+  --color-rule: rgba(32, 30, 27, 0.12);
+  --color-rule-strong: rgba(32, 30, 27, 0.22);
+
+  --font-display: "Playfair Display", Georgia, "Times New Roman", serif;
+  --font-body: "Source Serif 4", Georgia, "Times New Roman", serif;
+}
+
+.dark {
+  --color-paper: #18181b;
+  --color-paper-raised: #202024;
+  --color-ink: #f2efe9;
+  --color-ink-muted: #a8a29a;
+  --color-ink-faint: #726d64;
+  --color-accent: #2dd4bf;
+  --color-accent-soft: #5eead4;
+  --color-rule: rgba(242, 239, 233, 0.1);
+  --color-rule-strong: rgba(242, 239, 233, 0.18);
+}
+
+@theme inline {
+  --color-paper: var(--color-paper);
+  --color-paper-raised: var(--color-paper-raised);
+  --color-ink: var(--color-ink);
+  --color-ink-muted: var(--color-ink-muted);
+  --color-ink-faint: var(--color-ink-faint);
+  --color-accent: var(--color-accent);
+  --color-accent-soft: var(--color-accent-soft);
+  --color-rule: var(--color-rule);
+  --color-rule-strong: var(--color-rule-strong);
+  --font-display: var(--font-display);
+  --font-body: var(--font-body);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Small-caps section labels: elegant, not shouty uppercase. */
+.label-caps {
+  font-family: var(--font-body);
+  font-feature-settings: "smcp" 1, "c2sc" 1;
+  font-variant-caps: small-caps;
+  letter-spacing: 0.08em;
+  color: var(--color-ink-muted);
+}
+
+@keyframes collapsible-down {
+  from {
+    height: 0;
+  }
+  to {
+    height: var(--radix-collapsible-content-height);
+  }
+}
+
+@keyframes collapsible-up {
+  from {
+    height: var(--radix-collapsible-content-height);
+  }
+  to {
+    height: 0;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes drawer-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes drawer-out {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

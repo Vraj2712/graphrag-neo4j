@@ -1,0 +1,17 @@
+# secrets
+.env
+backend/.env
+frontend/.env
+
+# python
+RAG_project/
+__pycache__/
+*.pyc
+
+# node
+frontend/node_modules/
+node_modules/
+frontend/dist/
+
+# misc
+.DS_Store

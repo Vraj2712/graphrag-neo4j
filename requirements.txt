@@ -1,0 +1,28 @@
+# --- Core LangChain ---
+langchain
+langchain-community
+langchain-experimental
+
+# --- Neo4j (Aura free tier) integration ---
+langchain-neo4j
+neo4j
+
+# --- Anthropic Claude (paid API key) — LLM ---
+langchain-anthropic
+
+# --- Local embeddings (free, no API key/quota) ---
+langchain-huggingface
+sentence-transformers
+
+# --- PDF loading ---
+pypdf
+
+# --- Env vars ---
+python-dotenv
+
+# --- UI ---
+streamlit
+
+# --- Web API for the React frontend ---
+fastapi
+uvicorn[standard]
